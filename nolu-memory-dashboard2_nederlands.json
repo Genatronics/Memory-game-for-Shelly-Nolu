@@ -1,0 +1,292 @@
+[
+  {
+    "id": "nolu_mem_tab",
+    "type": "tab",
+    "label": "Nolu memoryspel",
+    "disabled": false,
+    "info": "Memoryspel voor kinderen met een Shelly Nolu.\n\nPas het IP-adres aan in de node INSTELLINGEN."
+  },
+  {
+    "id": "nolu_mem_c1",
+    "type": "comment",
+    "z": "nolu_mem_tab",
+    "name": "Zet hier het IP-adres van de Nolu",
+    "info": "",
+    "x": 230,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "nolu_mem_c2",
+    "type": "comment",
+    "z": "nolu_mem_tab",
+    "name": "GET-commando's: aan, uit, helderheid, instellen",
+    "info": "",
+    "x": 820,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "nolu_mem_c3",
+    "type": "comment",
+    "z": "nolu_mem_tab",
+    "name": "Kleur per module (DDP via UDP, poort 4048)",
+    "info": "LedStrip.Set via GET kleurt altijd de hele strip. De kleur per module gaat daarom via DDP, dat de Nolu zelf ondersteunt (instelling ddp_port).",
+    "x": 810,
+    "y": 300,
+    "wires": []
+  },
+  {
+    "id": "nolu_mem_init",
+    "type": "inject",
+    "z": "nolu_mem_tab",
+    "name": "Bij start",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "1",
+    "topic": "",
+    "payload": "{\"actie\":\"init\"}",
+    "payloadType": "json",
+    "x": 120,
+    "y": 120,
+    "wires": [
+      [
+        "nolu_mem_cfg"
+      ]
+    ]
+  },
+  {
+    "id": "nolu_mem_cfg",
+    "type": "change",
+    "z": "nolu_mem_tab",
+    "name": "INSTELLINGEN",
+    "rules": [
+      {
+        "t": "set",
+        "p": "nolu",
+        "pt": "flow",
+        "to": "{\"ip\":\"192.168.1.110\",\"aantal\":10,\"ddpPoort\":4048}",
+        "tot": "json"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 310,
+    "y": 120,
+    "wires": [
+      [
+        "nolu_mem_motor"
+      ]
+    ]
+  },
+  {
+    "id": "nolu_mem_motor",
+    "type": "function",
+    "z": "nolu_mem_tab",
+    "name": "Spelmotor",
+    "func": "// SPELMOTOR van het Nolu-memoryspel\n// Uitgang 1: toestand voor het dashboard\n// Uitgang 2: kleuren per ledmodule [[r,g,b], ...]\n// Uitgang 3: GET-commando's voor de Nolu\nconst cfg = flow.get('nolu') || {};\nconst IP = cfg.ip || '192.168.1.110';\nconst POORT = cfg.ddpPoort || 4048;\nconst NIVEAUS = {\n    1: ['niets', 'wit'],\n    2: ['niets', 'wit', 'rood', 'groen', 'blauw']\n};\nconst RGB = {\n    niets: [0, 0, 0], wit: [255, 255, 255], rood: [255, 0, 0],\n    groen: [0, 255, 0], blauw: [0, 0, 255],\n    tel: [255, 140, 0]              // oranje: aftellen tijdens het raden\n};\nconst KLAAR_SEC = 3;                // 3-2-1 voor de start\nconst OPLOSSING_SEC = 10;           // zo lang tonen de modules de oplossing\n\nlet s = context.get('s');\nif (!s) {\n    s = {\n        fase: 'wacht', run: 0, eind: 0, sec: 0,\n        niveau: 1, toonSec: 5, raadSec: 10, helder: 60, opScherm: false,\n        patroon: [], keuzes: [], score: 0, beste: { 1: 0, 2: 0 },\n        ledsPer: 1, melding: '', ddpOk: null\n    };\n    context.set('s', s);\n}\nif (!s.aantal) s.aantal = Math.min(10, Math.max(1, cfg.aantal || 10));\nif (s.perModule === undefined) s.perModule = 0;     // leds per module, 0 = automatisch\nlet N = s.aantal;                   // aantal ledmodules in het spel (1 tot 10)\nconst p = msg.payload || {};\n\nfunction get(methode, params, doel) {\n    const q = Object.keys(params).map(function (k) {\n        return k + '=' + encodeURIComponent(JSON.stringify(params[k]));\n    }).join('&');\n    node.send([null, null, {\n        method: 'GET', requestTimeout: 5000, doel: doel, payload: '',\n        url: 'http://' + IP + '/rpc/' + methode + (q ? '?' + q : '')\n    }]);\n}\nfunction lampAan(doel) {\n    // Alleen met het effect 'ddp' toont de Nolu de kleuren per module\n    get('LedStrip.Set', { id: 0, on: true, brightness: s.helder, effect: 'ddp' }, doel || 'aan');\n}\nfunction lampUit() {\n    // Terug naar gewoon wit licht, zodat de Nolu na het spel normaal bruikbaar is\n    get('LedStrip.Set', { id: 0, on: false, effect: 'solid', rgb: [255, 255, 255] }, 'uit');\n}\nfunction stelIn(straks) {\n    s.straks = straks;\n    s.melding = 'De Nolu wordt ingesteld...';\n    get('LedStrip.SetConfig', { id: 0, config: { ddp_port: POORT } }, 'ddp');\n}\nfunction kleuren(lijst) {\n    // Modules die niet meespelen blijven donker\n    const alle = lijst.slice();\n    while ((alle.length + 1) * s.ledsPer <= (s.totaal || 0)) alle.push([0, 0, 0]);\n    node.send([null, { payload: alle, ledsPer: s.ledsPer, ip: IP, port: POORT }, null]);\n}\n\nfunction ledsNu() {\n    const uit = [];\n    for (let i = 0; i < N; i++) {\n        let k = 'niets';\n        if (s.fase === 'toon' || s.fase === 'oplossing') k = s.patroon[i];\n        if (s.fase === 'raad') k = i < s.sec * N / s.raadSec ? 'tel' : 'niets';\n        if (s.fase === 'test') k = i === s.testNr ? 'wit' : 'niets';\n        uit.push(k);\n    }\n    return uit;\n}\nfunction scherm() {\n    const klaar = s.fase === 'oplossing' || (s.fase === 'wacht' && s.patroon.length === N);\n    // Het patroon gaat pas naar de browser als het gezien mag worden\n    const leds = (s.fase === 'toon' && !s.opScherm) ? null : ledsNu();\n    node.send([{ payload: {\n        aantal: N, fase: s.fase, sec: s.sec, niveau: s.niveau, toonSec: s.toonSec,\n        raadSec: s.raadSec, helder: s.helder, perModule: s.perModule, opScherm: s.opScherm, toegelaten: NIVEAUS[s.niveau],\n        leds: leds, keuzes: s.keuzes, patroon: klaar ? s.patroon : null,\n        score: s.score, beste: s.beste, melding: s.melding, info: s.info || '', testNr: s.testNr\n    } }, null, null]);\n    node.status({ text: s.fase + (s.sec ? ' ' + s.sec + ' s' : '') });\n}\nfunction trek() {\n    const pool = NIVEAUS[s.niveau];\n    let lijst;\n    do {\n        lijst = [];\n        for (let i = 0; i < N; i++) lijst.push(pool[Math.floor(Math.random() * pool.length)]);\n    } while (N > 3 && lijst.every(function (k) { return k === lijst[0]; }));\n    return lijst;\n}\nfunction start(fase, sec) {\n    s.fase = fase;\n    s.eind = Date.now() + sec * 1000;\n    s.sec = sec;\n    s.run++;\n    lus(s.run);\n}\nfunction naarWacht() {\n    s.run++;\n    s.fase = 'wacht';\n    s.sec = 0;\n    kleuren(ledsNu().map(function (k) { return RGB[k]; }));\n    lampUit();\n    scherm();\n}\nfunction verbeter() {\n    s.score = s.patroon.filter(function (k, i) { return k === s.keuzes[i]; }).length;\n    s.beste[s.niveau] = Math.max(s.beste[s.niveau], s.score);\n    start('oplossing', OPLOSSING_SEC);\n}\nfunction volgende() {\n    if (s.fase === 'klaar') start('toon', s.toonSec);\n    else if (s.fase === 'toon') start('raad', s.raadSec);\n    else if (s.fase === 'raad') verbeter();\n    else naarWacht();\n}\n// Loopt 10x per seconde tijdens het spel; de kleuren worden steeds herhaald,\n// zodat een verloren netwerkpakket niet opvalt.\nfunction lus(run) {\n    if (run !== s.run) return;\n    const rest = s.eind - Date.now();\n    if (rest <= 0) { volgende(); return; }\n    const sec = Math.ceil(rest / 1000);\n    if (s.fase === 'test') {\n        const nr = Math.min(N - 1, N - sec);\n        if (nr !== s.testNr) { s.testNr = nr; s.sec = 0; }\n    }\n    if (sec !== s.sec) { s.sec = sec; scherm(); }\n    kleuren(ledsNu().map(function (k) { return RGB[k]; }));\n    setTimeout(function () { lus(run); }, 100);\n}\nfunction getal(v, min, max, oud) {\n    v = Math.round(Number(v));\n    return isFinite(v) && v > 0 ? Math.min(max, Math.max(min, v)) : oud;\n}\n\nfunction voerUit(actie) {\n    s.keuzes = [];\n    if (actie === 'start') {\n        s.patroon = trek();\n        for (let i = 0; i < N; i++) s.keuzes.push(null);\n        s.score = 0;\n        lampAan();\n        start('klaar', KLAAR_SEC);\n    } else {\n        s.patroon = []; s.testNr = -1;\n        lampAan();\n        start('test', N);\n    }\n}\n\n// Antwoorden van de Nolu\nif (msg.doel) {\n    let a = null;\n    try { a = typeof msg.payload === 'string' ? JSON.parse(msg.payload) : msg.payload; } catch (e) { a = null; }\n    // Kent de Nolu 'ddp' nog niet? Voeg het effect dan toe en probeer opnieuw\n    // (de naam van de parameter verschilt mogelijk per firmware).\n    if (msg.doel === 'aan' && typeof msg.statusCode === 'number' && msg.statusCode !== 200) {\n        get('LedStrip.AddEffect', { id: 0, effect_key: 'ddp' }, 'effect1');\n        return null;\n    }\n    if (msg.doel === 'effect1') { get('LedStrip.AddEffect', { id: 0, effect: 'ddp' }, 'effect2'); return null; }\n    if (msg.doel === 'effect2') { lampAan('aan2'); return null; }\n\n    if (msg.statusCode !== 200 || !a) {\n        s.straks = '';\n        const uitleg = typeof msg.statusCode === 'number'\n            ? 'De Nolu weigert ' + (msg.doel === 'ddp' ? 'de instelling voor losse modules' : msg.doel === 'aan2' ? 'het effect \"ddp\" voor losse modules' : 'een commando') +\n              ' (HTTP ' + msg.statusCode + (a && a.message ? ': ' + a.message : '') + ').'\n            : 'De Nolu op ' + IP + ' antwoordt niet. Controleer het IP-adres en de wifi.';\n        s.melding = uitleg;\n        node.warn(uitleg);\n    } else if (msg.doel === 'config') {\n        const mods = a.num_modules || 1, leds = a.num_leds || 1;\n        s.totaal = mods * leds;\n        // Zonder aparte moduletelling gaan we uit van een volledige set van ongeveer 10 modules\n        s.ledsPer = s.perModule || (mods > 1 ? leds : Math.max(1, Math.round(leds / 10)));\n        s.ddpOk = Number(a.ddp_port) === POORT;\n        s.info = 'De Nolu meldt: ' + mods + ' module(s) met ' + leds + ' led(s). Het spel gebruikt ' + s.ledsPer + ' led(s) per module. DDP-poort ' + (a.ddp_port === undefined ? 'onbekend' : a.ddp_port) + '.';\n        const straks = s.straks;\n        s.straks = '';\n        if (s.totaal < N * s.ledsPer) {\n            s.melding = 'De Nolu meldt maar ' + s.totaal + ' led(s), te weinig voor ' + N + ' modules van ' + s.ledsPer + '. Kies minder modules, of verhoog \"Number of modules\" in de webpagina van de Nolu.';\n        } else if (!s.ddpOk) {\n            s.melding = 'Losse modules aansturen staat nog uit op de Nolu. Dit gaat vanzelf aan bij Start of Test modules.';\n            if (straks) s.melding = 'De Nolu neemt DDP-poort ' + POORT + ' niet over. Werk de firmware bij en probeer opnieuw.';\n        } else {\n            s.melding = '';\n        }\n        if (straks && straks !== 'niets' && s.ddpOk) { voerUit(straks); return null; }\n    } else if (msg.doel === 'ddp') {\n        if (a.restart_required) {\n            s.melding = 'De Nolu herstart even. Wacht 15 seconden.';\n            get('Shelly.Reboot', {}, 'reboot');\n            setTimeout(function () { get('LedStrip.GetConfig', { id: 0 }, 'config'); }, 15000);\n        } else {\n            get('LedStrip.GetConfig', { id: 0 }, 'config');\n        }\n    } else if (msg.doel === 'aan' || msg.doel === 'aan2') {\n        get('LedStrip.GetStatus', { id: 0 }, 'status');\n    } else if (msg.doel === 'status') {\n        const speelt = s.fase !== 'wacht';\n        if (speelt && (a.effect !== 'ddp' || !a.on)) {\n            s.melding = 'De Nolu staat op effect \"' + a.effect + '\" en is ' + (a.on ? 'aan' : 'uit') + '. Voor het spel moet hij aan staan op \"ddp\".';\n        } else if (speelt && s.ddpOk) {\n            s.melding = '';\n        }\n    }\n    if (s.ddpOk === null && msg.doel === 'uit' && msg.statusCode === 200) {\n        get('LedStrip.GetConfig', { id: 0 }, 'config');\n    }\n    scherm();\n    return null;\n}\n\n// Opdrachten van het dashboard\nswitch (p.actie) {\ncase 'init':\n    s.run++; s.fase = 'wacht'; s.sec = 0; s.patroon = []; s.keuzes = []; s.melding = ''; s.straks = ''; s.ddpOk = null;\n    get('LedStrip.GetConfig', { id: 0 }, 'config');\n    break;\ncase 'start':\n    if (s.straks) break;\n    if (s.ddpOk === false) stelIn('start');\n    else voerUit('start');\n    break;\ncase 'stop':\n    s.patroon = []; s.keuzes = [];\n    naarWacht();\n    break;\ncase 'klaar':\n    if (s.fase === 'raad') verbeter();\n    break;\ncase 'keuze':\n    if (s.fase === 'raad' && p.module >= 0 && p.module < N && NIVEAUS[s.niveau].indexOf(p.kleur) >= 0) {\n        s.keuzes[p.module] = p.kleur;\n    }\n    break;\ncase 'test':\n    if (s.fase !== 'wacht') break;\n    if (s.straks) break;\n    if (s.ddpOk === false) stelIn('test');\n    else voerUit('test');\n    break;\ncase 'instellen':\n    stelIn('niets');\n    break;\ncase 'optie':\n    if (s.fase !== 'wacht' && s.fase !== 'oplossing') break;\n    if (p.naam === 'niveau' && NIVEAUS[p.waarde] && Number(p.waarde) !== s.niveau) {\n        s.niveau = Number(p.waarde); s.patroon = []; s.keuzes = [];\n        if (s.fase === 'oplossing') { naarWacht(); return null; }\n    }\n    if (p.naam === 'aantal' && getal(p.waarde, 1, 10, N) !== N) {\n        s.aantal = N = getal(p.waarde, 1, 10, N);\n        s.patroon = []; s.keuzes = []; s.beste = { 1: 0, 2: 0 };\n        get('LedStrip.GetConfig', { id: 0 }, 'config');\n        if (s.fase === 'oplossing') { naarWacht(); return null; }\n    }\n    if (p.naam === 'perModule') {\n        s.perModule = getal(p.waarde, 1, 50, 0);\n        get('LedStrip.GetConfig', { id: 0 }, 'config');\n    }\n    if (p.naam === 'toonSec') s.toonSec = getal(p.waarde, 1, 60, s.toonSec);\n    if (p.naam === 'raadSec') s.raadSec = getal(p.waarde, 3, 120, s.raadSec);\n    if (p.naam === 'helder') s.helder = getal(p.waarde, 1, 100, s.helder);\n    if (p.naam === 'opScherm') s.opScherm = !!p.waarde;\n    break;\n}\nscherm();\nreturn null;",
+    "outputs": 3,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 520,
+    "y": 180,
+    "wires": [
+      [
+        "nolu_mem_ui"
+      ],
+      [
+        "nolu_mem_ddp"
+      ],
+      [
+        "nolu_mem_http"
+      ]
+    ]
+  },
+  {
+    "id": "nolu_mem_http",
+    "type": "http request",
+    "z": "nolu_mem_tab",
+    "name": "Nolu GET",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 760,
+    "y": 120,
+    "wires": [
+      [
+        "nolu_mem_motor"
+      ]
+    ]
+  },
+  {
+    "id": "nolu_mem_ddp",
+    "type": "function",
+    "z": "nolu_mem_tab",
+    "name": "Maak DDP-pakket",
+    "func": "// Zet de kleuren om naar een DDP-pakket: 10 bytes kop + 3 bytes (RGB) per led\nconst per = Math.max(1, msg.ledsPer || 1);\nconst n = msg.payload.length * per;\nconst buf = Buffer.alloc(10 + n * 3);\nbuf[0] = 0x41;                      // versie 1, meteen tonen\nbuf[2] = 0x0B;                      // RGB, 8 bits per kleur\nbuf[3] = 1;                         // standaarduitgang\nbuf.writeUInt16BE(n * 3, 8);        // aantal databytes\nmsg.payload.forEach(function (rgb, m) {\n    for (let l = 0; l < per; l++) {\n        for (let c = 0; c < 3; c++) buf[10 + (m * per + l) * 3 + c] = rgb[c];\n    }\n});\nmsg.payload = buf;\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 780,
+    "y": 240,
+    "wires": [
+      [
+        "nolu_mem_udp"
+      ]
+    ]
+  },
+  {
+    "id": "nolu_mem_udp",
+    "type": "udp out",
+    "z": "nolu_mem_tab",
+    "name": "Nolu modules",
+    "addr": "",
+    "iface": "",
+    "port": "",
+    "ipv": "udp4",
+    "outport": "",
+    "base64": false,
+    "multicast": "false",
+    "x": 1000,
+    "y": 240,
+    "wires": []
+  },
+  {
+    "id": "nolu_mem_ui",
+    "type": "ui-template",
+    "z": "nolu_mem_tab",
+    "group": "nolu_mem_group",
+    "page": "",
+    "ui": "",
+    "name": "Speelscherm",
+    "order": 1,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": "<template>\n  <div ref=\"spel\"></div>\n</template>\n\n<script>\nexport default {\n  mounted() {\n    // Bouwt het speelscherm één keer op en werkt het daarna enkel bij.\n    function bouwSpel(root, stuur) {\n        const KLEUREN = {\n            rood: ['R', '#ff2d2d', '#fff'], groen: ['G', '#1fc44b', '#06240f'], blauw: ['B', '#2f62ff', '#fff'],\n            wit: ['W', '#ffffff', '#222'], niets: ['Niets', '#05060c', '#cfd3ea'], tel: ['', '#ff9a1f', '']\n        };\n        const VOLGORDE = ['rood', 'groen', 'blauw', 'wit', 'niets'];\n        let s = null, aantal = 0;\n        const mods = [], leds = [];\n        function el(tag, klasse, ouder, tekst) {\n            const e = document.createElement(tag);\n            if (klasse) e.className = klasse;\n            if (tekst !== undefined) e.textContent = tekst;\n            if (ouder) ouder.appendChild(e);\n            return e;\n        }\n        function knop(ouder, tekst, klasse, actie) {\n            const b = el('button', klasse, ouder, tekst);\n            b.type = 'button';\n            b.addEventListener('click', actie);\n            return b;\n        }\n        root.innerHTML = '';\n        root.className = 'nm';\n        const kop = el('div', 'nm-kop', root);\n        const tijd = el('div', 'nm-tijd', kop);\n        const tekst = el('div', '', kop);\n        const titel = el('div', 'nm-titel', tekst, 'Verbinden...');\n        const sub = el('div', 'nm-sub', tekst);\n        const melding = el('div', 'nm-melding', root);\n        melding.style.display = 'none';\n        const modRij = el('div', 'nm-mods', root);\n        const acties = el('div', 'nm-rij', root);\n        const start = knop(acties, 'Start', 'nm-actie hoofd', function () { stuur({ actie: 'start' }); });\n        const klaar = knop(acties, 'Klaar!', 'nm-actie hoofd', function () { stuur({ actie: 'klaar' }); });\n        const stop = knop(acties, 'Stop', 'nm-actie', function () { stuur({ actie: 'stop' }); });\n        const niv = [1, 2].map(function (n) {\n            return knop(acties, 'Niveau ' + n, 'nm-actie', function () { stuur({ actie: 'optie', naam: 'niveau', waarde: n }); });\n        });\n        const inst = el('details', 'nm-inst', root);\n        el('summary', '', inst, 'Instellingen');\n        function veld(naam, label, type, min, max) {\n            const l = el('label', '', inst, label);\n            const i = el('input', '', l);\n            i.type = type;\n            if (type === 'number') { i.min = min; i.max = max; }\n            i.addEventListener('change', function () {\n                stuur({ actie: 'optie', naam: naam, waarde: type === 'checkbox' ? i.checked : i.value });\n            });\n            return i;\n        }\n        const velden = {\n            aantal: veld('aantal', 'Aantal ledmodules (1 tot 10)', 'number', 1, 10),\n            toonSec: veld('toonSec', 'Kleuren tonen (seconden)', 'number', 1, 60),\n            raadSec: veld('raadSec', 'Tijd om te raden (seconden)', 'number', 3, 120),\n            helder: veld('helder', 'Helderheid (%)', 'number', 1, 100),\n            perModule: veld('perModule', 'Leds per module (0 = automatisch)', 'number', 0, 50),\n            opScherm: veld('opScherm', 'Kleuren ook op het scherm tonen (oefenen zonder Nolu)', 'checkbox')\n        };\n        const extra = el('div', 'nm-rij', inst);\n        const instellen = knop(extra, 'Nolu instellen', 'nm-actie', function () { stuur({ actie: 'instellen' }); });\n        const test = knop(extra, 'Test modules', 'nm-actie', function () { stuur({ actie: 'test' }); });\n\n        const info = el('div', 'nm-sub', inst);\n\n        function maakModules(n) {\n            aantal = n;\n            modRij.innerHTML = '';\n            mods.length = 0; leds.length = 0;\n            for (let i = 0; i < n; i++) {\n                const rij = el('div', 'nm-mod');\n                modRij.insertBefore(rij, modRij.firstChild);    // module 1 onderaan, de hoogste bovenaan\n                el('div', 'nm-nr', rij, i + 1);\n                leds.push(el('div', 'nm-led', rij));\n                const vak = el('div', 'nm-knoppen', rij);\n                const kn = {};\n                VOLGORDE.forEach(function (k) {\n                    const b = knop(vak, KLEUREN[k][0], 'nm-k', function () { stuur({ actie: 'keuze', module: i, kleur: k }); });\n                    b.style.background = KLEUREN[k][1];\n                    b.style.color = KLEUREN[k][2];\n                    b.setAttribute('aria-label', 'Module ' + (i + 1) + ': ' + k);\n                    kn[k] = b;\n                });\n                mods.push({ rij: rij, kn: kn, uit: el('div', 'nm-uit', rij) });\n            }\n        }\n        function toon(aan, e) { e.style.display = aan ? '' : 'none'; }\n\n        return function bijwerken(nieuw) {\n            if (!nieuw || !nieuw.fase) return;\n            s = nieuw;\n            if (s.aantal !== aantal) maakModules(s.aantal);\n            const f = s.fase, gespeeld = !!s.patroon, vrij = f === 'wacht' || f === 'oplossing';\n            const gekozen = s.keuzes.filter(Boolean).length;\n            titel.textContent = gespeeld ? s.score + ' van de ' + s.aantal + ' juist!' : {\n                wacht: 'Klaar om te spelen?', klaar: 'Let op de lampen!', toon: 'Onthoud de kleuren!',\n                raad: 'Welke kleur had elke module?', test: 'Test: module ' + ((s.testNr || 0) + 1)\n            }[f];\n            sub.textContent = f === 'raad' ? gekozen + ' van de ' + s.aantal + ' ingevuld'\n                : gespeeld ? 'Geel omrand is juist, rood omrand was jouw fout. Beste score op niveau ' + s.niveau + ': ' + s.beste[s.niveau]\n                : s.niveau === 1 ? 'Niveau 1: wit of niets' : 'Niveau 2: rood, groen, blauw, wit of niets';\n            tijd.textContent = f === 'test' || !s.sec ? '' : s.sec;\n            melding.textContent = s.melding || '';\n            toon(!!s.melding, melding);\n            info.textContent = s.info || '';\n            leds.forEach(function (e, i) {\n                const k = s.leds ? s.leds[i] : 'niets';\n                e.style.background = k === 'niets' ? '#262c49' : KLEUREN[k][1];\n            });\n            mods.forEach(function (m, i) {\n                const goed = gespeeld && s.keuzes[i] === s.patroon[i];\n                m.rij.className = 'nm-mod' + (gespeeld ? (goed ? ' goed' : ' fout') : '');\n                m.uit.textContent = gespeeld ? (goed ? '✓' : '✗') : '';\n                VOLGORDE.forEach(function (k) {\n                    const mag = s.toegelaten.indexOf(k) >= 0;\n                    const kies = gespeeld ? s.patroon[i] === k : s.keuzes[i] === k;\n                    m.kn[k].disabled = f !== 'raad' || !mag;\n                    m.kn[k].className = 'nm-k' + (!mag ? ' dicht' : f === 'raad' ? ' open' : '') + (kies ? ' gekozen' : gespeeld && s.keuzes[i] === k ? ' misgok' : '');\n                    m.kn[k].setAttribute('aria-pressed', String(s.keuzes[i] === k));\n                });\n            });\n            toon(vrij, start); toon(f === 'raad', klaar); toon(!vrij, stop);\n            start.textContent = gespeeld ? 'Opnieuw' : 'Start';\n            klaar.disabled = gekozen < s.aantal;\n            niv.forEach(function (b, i) { b.className = 'nm-actie' + (s.niveau === i + 1 ? ' aan' : ''); b.disabled = !vrij; });\n            Object.keys(velden).forEach(function (n) {\n                const v = velden[n];\n                v.disabled = !vrij;\n                if (document.activeElement === v && v.type === 'number') return;\n                if (v.type === 'checkbox') v.checked = s[n]; else v.value = s[n];\n            });\n            test.disabled = f !== 'wacht';\n            instellen.disabled = !vrij;\n        };\n    }\n    this.bijwerken = bouwSpel(this.$refs.spel, (opdracht) => this.send({ payload: opdracht }));\n    if (this.msg && this.msg.payload) this.bijwerken(this.msg.payload);\n  },\n  watch: {\n    msg(m) { if (this.bijwerken && m) this.bijwerken(m.payload); }\n  }\n}\n</script>\n\n<style>\n.nm{font-family:system-ui,sans-serif;background:#14182b;color:#f3f4fa;border-radius:14px;padding:16px;box-sizing:border-box;max-width:calc(100vw - 28px)}\n.nm *{box-sizing:border-box}\n.nm button{font:inherit;cursor:pointer;border:0;margin:0}\n.nm button:disabled{cursor:default}\n.nm button:focus-visible,.nm input:focus-visible{outline:3px solid #8ab4ff;outline-offset:2px}\n.nm-kop{display:flex;align-items:center;gap:14px;min-height:60px}\n.nm-tijd{flex:none;width:58px;height:58px;border-radius:50%;background:#262c49;display:flex;align-items:center;justify-content:center;font-size:27px;font-weight:700;font-variant-numeric:tabular-nums}\n.nm-titel{font-size:22px;font-weight:700;line-height:1.25}\n.nm-sub{color:#b9bfdc;font-size:15px;margin-top:2px}\n.nm-melding{background:#4a3410;color:#ffe2ad;border-radius:8px;padding:10px 12px;margin-top:12px;font-size:14px}\n.nm-led{flex:none;width:26px;height:26px;border-radius:6px;background:#262c49}\n.nm-mods{display:flex;flex-direction:column;gap:5px;margin-top:10px}\n.nm-mod{display:flex;align-items:center;gap:8px;background:#1e2440;border:2px solid transparent;border-radius:10px;padding:4px 8px}\n.nm-mod.goed{border-color:#35c46a}.nm-mod.fout{border-color:#ff5c5c}\n.nm-nr{flex:none;width:26px;font-size:18px;font-weight:700;text-align:center}\n.nm-knoppen{flex:1;display:flex;gap:8px}\n.nm-k{flex:1;min-width:0;height:36px;white-space:nowrap;padding:0;font-size:13px!important;border-radius:8px;font-weight:700!important;opacity:.45;touch-action:manipulation}\n.nm-k.open{opacity:.8}.nm-k.gekozen{opacity:1;box-shadow:0 0 0 3px #14182b,0 0 0 6px #ffd54a}\n.nm-k.misgok{opacity:.8;box-shadow:0 0 0 2px #14182b,0 0 0 4px #ff5c5c}\n.nm-k.dicht{opacity:.13}\n.nm-uit{flex:none;width:24px;text-align:center;font-size:20px;font-weight:700}\n.goed .nm-uit{color:#4fe087}.fout .nm-uit{color:#ff8080}\n.nm-rij{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}\n.nm .nm-actie{background:#2d3560;color:#fff;border-radius:10px;padding:0 18px;height:48px;font-weight:600}\n.nm .nm-actie.hoofd{background:#ffd54a;color:#1b1b1b}\n.nm .nm-actie.aan{background:#5b6ee8}\n.nm-actie:disabled{opacity:.35}\n.nm-inst{margin-top:16px;border-top:1px solid #30375c;padding-top:10px}\n.nm-inst summary{cursor:pointer;color:#b9bfdc;font-size:15px;padding:6px 0}\n.nm-inst label{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;font-size:15px}\n.nm-inst input[type=number]{width:84px;height:40px;background:#262c49;color:#fff;border:1px solid #444d7a;border-radius:8px;padding:0 10px;font-size:16px}\n.nm-inst input[type=checkbox]{width:22px;height:22px;appearance:auto;opacity:1;position:static}\n@media (max-width:480px){.nm{padding:10px}.nm-mod{gap:5px;padding:4px}.nm-knoppen{gap:6px}.nm-k{font-size:12px!important}.nm-led{width:20px}.nm-uit{width:18px}.nm .nm-actie{padding:0 13px}}\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 530,
+    "y": 300,
+    "wires": [
+      [
+        "nolu_mem_motor"
+      ]
+    ]
+  },
+  {
+    "id": "nolu_mem_group",
+    "type": "ui-group",
+    "name": "Nolu memoryspel",
+    "page": "nolu_mem_page",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": false,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "nolu_mem_page",
+    "type": "ui-page",
+    "name": "Nolu memoryspel",
+    "ui": "nolu_mem_base",
+    "path": "/nolu",
+    "icon": "lightbulb-group",
+    "layout": "grid",
+    "theme": "nolu_mem_theme",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "3"
+      },
+      {
+        "name": "Tablet",
+        "px": "576",
+        "cols": "6"
+      },
+      {
+        "name": "Small Desktop",
+        "px": "768",
+        "cols": "9"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 1,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "nolu_mem_base",
+    "type": "ui-base",
+    "name": "Dashboard",
+    "path": "/dashboard",
+    "appIcon": "",
+    "includeClientData": true,
+    "acceptsClientConfig": [
+      "ui-notification",
+      "ui-control"
+    ],
+    "showPathInSidebar": false,
+    "headerContent": "page",
+    "navigationStyle": "default",
+    "titleBarStyle": "default",
+    "showReconnectNotification": true,
+    "notificationDisplayTime": 1,
+    "showDisconnectNotification": true,
+    "allowInstall": false
+  },
+  {
+    "id": "nolu_mem_theme",
+    "type": "ui-theme",
+    "name": "Standaard",
+    "colors": {
+      "surface": "#ffffff",
+      "primary": "#0094CE",
+      "bgPage": "#eeeeee",
+      "groupBg": "#ffffff",
+      "groupOutline": "#cccccc"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "12px",
+      "groupGap": "12px",
+      "groupBorderRadius": "4px",
+      "widgetGap": "12px"
+    }
+  }
+]
