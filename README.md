@@ -32,3 +32,6 @@ The game interface is in Dutch.
 
 ## Disclaimer
 This is a hobby project and not an official Shelly product.
+
+
+<img width="1833" height="619" alt="image" src="https://github.com/user-attachments/assets/9aa82d88-9abc-4adb-94e2-22dff692ace6" />
